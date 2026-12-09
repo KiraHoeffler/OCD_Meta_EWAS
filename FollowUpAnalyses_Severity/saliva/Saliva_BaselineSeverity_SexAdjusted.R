@@ -597,3 +597,268 @@ ggsave("output_CrossPhase/Figures/Manhattan_Baselineseverity_5CtrlPCs_1AncPC.svg
 ggsave("output_CrossPhase/Figures/Manhattan_Baselineseverity_5CtrlPCs_1AncPC.pdf", Manhattan_plot, units = "cm", width = 13, height = 9, dpi = 300)
 ggsave("output_CrossPhase/Figures/Manhattan_Baselineseverity_5CtrlPCs_1AncPC.png", Manhattan_plot, units = "cm", width = 13, height = 9, dpi = 400)
 
+
+
+################################################################################
+# MQTL ANALYSIS
+################################################################################
+
+##### GENERAL THINGS ###########################################################
+
+load("S:/Project/WP-genetics/05_Kira_mQTL/4_Final_SNP_files/Matt_samplesheet.RData")
+load("S:/Project/WP-genetics/05_Kira_mQTL/4_Final_SNP_files/Matt_SNPmatrix.RData")
+load("S:/Project/WP-genetics/05_Kira_mQTL/4_Final_SNP_files/Matt_map.RData")
+
+
+##### Sample filtering #########################################################
+samples_filt <- samplesheet[which(samplesheet$Time_point == "D1" & samplesheet$Resp_nr %in% samplesheet_Matt$Resp_nr), ]
+nrow(samples_filt) #371
+length(unique(samples_filt$Resp_nr)) #371
+table(is.na(samples_filt$Pre_YB_Sum)) #FALSE: 371
+
+
+# Genotyping SNPs
+Matt_translation_filtered <- samplesheet_Matt[which(samplesheet_Matt$Resp_nr %in% samples_filt$Resp_nr), ]
+write.table(Matt_translation_filtered[, c("Resp_nr", "Resp_nr")], file = "S:/Project/WP-genetics/05_Kira_mQTL/X_SEVERITY//Baseline_sampleIDs.txt",
+            row.names = FALSE, col.names = FALSE, quote = FALSE)
+
+stop("PERFORM PCA IN PLINK. This is not an error.")
+
+
+snpsprobe_PCAscores <- read.table("S:/Project/WP-genetics/05_Kira_mQTL/X_SEVERITY/PCA_results.eigenvec", header = FALSE)
+colnames(snpsprobe_PCAscores) <- c("FID", "IID", paste0("PC", 1:20))
+
+# filter based on successful genotyping PCs & order
+samples_filt2 <- samples_filt[which(samples_filt$Resp_nr %in% snpsprobe_PCAscores$FID), ]
+rownames(samples_filt2) <- samples_filt2$Resp_nr
+samples_filt  <- samples_filt[sort(rownames(samples_filt)), ]
+
+# extract genotyping PCs
+rownames(snpsprobe_PCAscores) <- snpsprobe_PCAscores$FID
+snpsprobe_PCAscores <- snpsprobe_PCAscores[sort(rownames(snpsprobe_PCAscores)), ]
+
+snps_PC1 = snpsprobe_PCAscores$PC1
+snps_PC2 = snpsprobe_PCAscores$PC2
+snps_PC3 = snpsprobe_PCAscores$PC3
+snps_PC4 = snpsprobe_PCAscores$PC4
+snps_PC5 = snpsprobe_PCAscores$PC5
+snps_PC6 = snpsprobe_PCAscores$PC6
+snps_PC7 = snpsprobe_PCAscores$PC7
+snps_PC8 = snpsprobe_PCAscores$PC8
+snps_PC9 = snpsprobe_PCAscores$PC9
+snps_PC10 = snpsprobe_PCAscores$PC10
+
+
+# filter
+rownames(samples_filt2) <- samples_filt2$Resp_nr
+samples_filt2 <- samples_filt2[sort(rownames(samples_filt2)), ]
+
+beta_filt <- beta[, samples_filt$Basename]
+Mvalues_filt <- Mvalues[, samples_filt$Basename]
+
+
+# covariables
+age <- scale(as.numeric(samples_filt2$Age))
+smoking = scale(as.numeric(samples_filt2$smoking))
+sex <- as.factor(samples_filt2$Sex)
+Collection_year <- as.factor(samples_filt2$Collection_year)
+
+# PCA
+ctrl_sorted <- ctrl[, samples_filt2$Basename]
+ctrlprobe_PCAscores <- ctrl_probe_PCA(ctrl, samples_filt2)
+Ctrl_PC1 = ctrlprobe_PCAscores$PC1
+Ctrl_PC2 = ctrlprobe_PCAscores$PC2
+Ctrl_PC3 = ctrlprobe_PCAscores$PC3
+Ctrl_PC5 = ctrlprobe_PCAscores$PC5
+
+cellcounts_PCAscores <- cell_type_PCA(samples_filt2, c("Epi", "Fib", "comb_ICs"))
+cell_PC1 = cellcounts_PCAscores$PC1
+cell_PC2 = cellcounts_PCAscores$PC2
+
+
+# ADAPT DNAm
+# adjust beta values
+covar_matrix <- as.matrix(data.frame(Age = age, 
+                                     cell_PC1 = cell_PC1,
+                                     cell_PC2 = cell_PC2, 
+                                     smoking = smoking,
+                                     Ctrl_PC1=Ctrl_PC1, 
+                                     Ctrl_PC2=Ctrl_PC2, 
+                                     Ctrl_PC3=Ctrl_PC3,
+                                     Ctrl_PC5=Ctrl_PC5,
+                                     snps_PC1=snps_PC1, 
+                                     snps_PC2=snps_PC2,
+                                     snps_PC3=snps_PC3,
+                                     snps_PC4=snps_PC4,
+                                     snps_PC5=snps_PC5,
+                                     snps_PC6=snps_PC6,
+                                     snps_PC7=snps_PC7,
+                                     snps_PC8=snps_PC8,
+                                     snps_PC9=snps_PC9,
+                                     snps_PC10=snps_PC10))
+
+Mvalues_wobatch_genotypes <- removeBatchEffect(Mvalues_filt, covariates = covar_matrix, batch = sex, batch2 = Collection_year)
+rm(covar_matrix)
+
+beta_wobatch_genotypes <- M2B(Mvalues_wobatch_genotypes)
+rm(Mvalues_wobatch_genotypes)
+
+map_Matt$chr <- paste0("chr", map_Matt$chr_numeric)
+
+#### MQTL ANALYSIS #############################################################
+
+# NEW TABLE FOR RESULTS
+mQTL_results_comb <- as.data.frame(matrix(data = NA, nrow =0, ncol = 10))
+colnames(mQTL_results_comb) <- c("DMR", "SNP", 
+                                 "Estimate_DNAm", "SE_DNAm", "t_value_DNAm", "p_value_DNAm",
+                                 "Estimate_severity", "SE_severity", "t_value_severity", "p_value_severity")
+
+
+
+for (j in c(1:nrow(combp_sign))){
+  
+  # EXTRACT INFOS FROM DMR
+  chr <- combp_sign$chr[j]
+  
+  if (chr != "chrX" & chr != "chrY"){
+    
+    start <- as.numeric(combp_sign$start[j])
+    end <- as.numeric(combp_sign$end[j])
+    GeneString <- combp_sign$GeneString[j]
+    GeneString2 <- gsub(";", "_", GeneString)
+    DMR_cpgs <- unique(anno_upd$Name[which(anno_upd$CHR == chr & anno_upd$MAPINFO >= start & anno_upd$MAPINFO <= end)])
+    beta_DMR <- beta_filt[rownames(beta_filt) %in% DMR_cpgs, ]
+    
+    # COMBINE DMR AVERAGE DNAm WITH SAMPLESHEET INFO
+    DMR_DNAm <- add_avgDNAm(samples_filt2, beta_DMR, "Basename", c("Resp_nr", "Diagnosis"))
+    DMR_DNAm$Avg_Mvalues <-  B2M(DMR_DNAm[, "AvgDMRmethylation"])
+    
+    DMR_DNAm$Pre_YB_Sum <- NA
+    for (m in c(1:nrow(DMR_DNAm))){
+      Basename <- DMR_DNAm$Basename[m]
+      Severity <- samples_filt2$Pre_YB_Sum[which(samples_filt2$Basename == Basename)]
+      DMR_DNAm$Pre_YB_Sum[m] <- Severity
+    }
+    DMR_DNAm$Pre_YB_Sum <- as.numeric(DMR_DNAm$Pre_YB_Sum)
+    
+    # SNPs FOR DMR
+    SNPs <- map_Matt$SNP[which(map_Matt$chr == chr & 
+                                             map_Matt$pos >= (start - 1000000) &
+                                             map_Matt$pos <= (end + 1000000))]
+    
+    
+    if(length(SNPs) > 0){
+      
+      # new results df
+      mQTL_results <- as.data.frame(matrix(data = NA, nrow = length(SNPs), ncol = 10))
+      rownames(mQTL_results) <- SNPs
+      colnames(mQTL_results) <- c("DMR", "SNP", 
+                                  "Estimate_DNAm", "SE_DNAm", "t_value_DNAm", "p_value_DNAm",
+                                  "Estimate_severity", "SE_severity", "t_value_severity", "p_value_severity")
+      mQTL_results$DMR <- GeneString
+      
+      
+      
+      # for each SNP
+      for (k in c(1: length(SNPs))){
+        SNP <- SNPs[k]
+        SNP_genotypes <- as.vector(snp_matrix_Matt[as.character(DMR_DNAm$Resp_nr), SNP])
+        DMR_DNAm$SNP <- SNP_genotypes
+        DMR_DNAm$SNP <- as.numeric(DMR_DNAm$SNP)
+        DMR_DNAm$SNP[which(DMR_DNAm$SNP == 0)] <- NA
+        SNP_data <- DMR_DNAm$SNP
+        SNP_data_frequency <- as.data.frame(table(SNP_data))
+        severity <- DMR_DNAm$Pre_YB_Sum
+        
+        
+        # run linear model (no allele can be >95% of frequency!)
+        if(nrow(SNP_data_frequency) > 1 & !any(SNP_data_frequency$Freq > 0.95*sum(SNP_data_frequency$Freq))){
+          
+          mQTL_results$SNP[k] <- SNP
+          
+          # DNAm ~ genotype
+          lm_result <- summary(lm(DMR_DNAm$Avg_Mvalues ~ SNP_data + sex + age + smoking + Collection_year + 
+                                    cell_PC1 + cell_PC2 + 
+                                    Ctrl_PC1 + Ctrl_PC2 + Ctrl_PC3 + Ctrl_PC5 +
+                                    snps_PC1 + snps_PC2 + snps_PC3 + snps_PC4 + snps_PC5 + snps_PC6 + snps_PC7 + snps_PC8 + snps_PC9  + snps_PC10))
+          
+          lm_result2 <- summary(lm(severity ~ SNP_data + sex + age +
+                                         snps_PC1 + snps_PC2 + snps_PC3 + snps_PC4 + snps_PC5 + snps_PC6 + snps_PC7 + snps_PC8 + snps_PC9  + snps_PC10))
+          
+          
+          if ("SNP_data" %in% rownames(lm_result$coefficients)){
+            mQTL_results$Estimate_DNAm[k] <- lm_result$coefficients["SNP_data", "Estimate"]
+            mQTL_results$SE_DNAm[k] <- lm_result$coefficients["SNP_data", "Std. Error"]
+            mQTL_results$t_value_DNAm[k] <- lm_result$coefficients["SNP_data", "t value"]
+            mQTL_results$p_value_DNAm[k] <- lm_result$coefficients["SNP_data", "Pr(>|t|)"]
+            
+            mQTL_results$Estimate_severity[k] <- lm_result2$coefficients["SNP_data", "Estimate"]
+            mQTL_results$SE_severity[k] <- lm_result2$coefficients["SNP_data", "Std. Error"]
+            mQTL_results$t_value_severity[k] <- lm_result2$coefficients["SNP_data", "t value"]
+            mQTL_results$p_value_severity[k] <- lm_result2$coefficients["SNP_data", "Pr(>|t|)"]
+          }
+        }
+        rm(SNP_data)
+      }
+      mQTL_results_comb <- rbind(mQTL_results_comb, mQTL_results)
+    }
+  }
+}
+
+# CORRECTION FOR MULTIPLE TESTING
+mQTL_results_comb <- mQTL_results_comb[which(!is.na(mQTL_results_comb$SNP)), ]
+mQTL_results_comb$Bonferroni_all_DNAm <- p.adjust(p = mQTL_results_comb$p_value_DNAm, method = "bonferroni")
+mQTL_results_comb$BH_all_DNAm <- p.adjust(p = mQTL_results_comb$p_value_DNAm, method = "BH")
+rownames(mQTL_results_comb) <- 1:nrow(mQTL_results_comb)
+
+# EXTRACT SIGNIFICANT mQTLS AND ADJUST P VALUES
+mQTL_results_comb_sign <- mQTL_results_comb[which(mQTL_results_comb$BH_all_DNAm <= 0.05), ]
+
+rm(mQTL_results)
+
+write_xlsx(mQTL_results_comb_sign, path = "output_CrossPhase/Tables/mQTL_sign.xlsx")
+save(mQTL_results_comb_sign, file = "output_CrossPhase/RData/mQTL_sign.RData")
+
+write_xlsx(mQTL_results_comb, path = "output_CrossPhase/Tables/mQTL.xlsx")
+save(mQTL_results_comb, file = "output_CrossPhase/RData/mQTL.RData")
+
+
+
+###################
+
+# Clumping
+
+summary_stats_plink <- data.frame(SNP = mQTL_results_comb_sign$SNP, CHR = NA, BP = NA, P = mQTL_results_comb_sign$p_value_DNAm)
+
+for (i in c(1:nrow(summary_stats_plink))){
+  SNP <- summary_stats_plink$SNP[i]
+  chr <- as.numeric(map_Matt$chr_numeric[which(map_Matt$SNP == SNP)])
+  pos <- as.numeric(map_Matt$pos[which(map_Matt$SNP == SNP)])
+  summary_stats_plink$CHR[i] <- chr
+  summary_stats_plink$BP[i] <- pos
+}
+
+
+write.table(summary_stats_plink, "S:/Project/WP-genetics/05_Kira_mQTL/X_SEVERITY/BaselineSeverity_association_results_DNAm.assoc",
+            quote = FALSE, row.names = FALSE, sep = "\t")
+
+stop("Clumping - not an error")
+# 33 clumps formed from 499 top variants
+
+clumped_snps_DNAm <- read.table("S:/Project/WP-genetics/05_Kira_mQTL/X_SEVERITY/clumped_snps_final_DNAm.clumped", 
+                           header = TRUE, stringsAsFactors = FALSE)
+
+mQTL_results_comb_clumped_DNAm <- mQTL_results_comb_sign[which(mQTL_results_comb_sign$SNP %in% clumped_snps_DNAm$SNP), ]
+
+
+mQTL_results_comb_clumped_DNAm$adj_p_severity_BH <- p.adjust(mQTL_results_comb_clumped_DNAm$p_value_severity, method = "BH")
+mQTL_results_comb_clumped_DNAm$adj_p_severity_Bonferroni <- p.adjust(mQTL_results_comb_clumped_DNAm$p_value_severity, method = "bonferroni")
+
+write_xlsx(mQTL_results_comb_clumped_DNAm, path = "output_CrossPhase/Tables/mQTL_sign_clumped_DNAm.xlsx")
+save(mQTL_results_comb_clumped_DNAm, file = "output_CrossPhase/RData/mQTL_sign_clumped_DNAm.RData")
+
+
+
+
+
+
